@@ -1,0 +1,20 @@
+Architectures: iphoneos-arm64
+Codename: ios
+Components: main
+Date: Thu, 31 Dec 2026 16:04:11 +0000
+Description: StageProto repository
+Label: StageProto
+Origin: StageProto
+Suite: stable
+MD5Sum:
+ d595c3c4b2e14f363a5d2d33a11bd30b              778 Packages
+ 1fbdf737d9c8f327828f769bcd0fe672              548 Packages.gz
+SHA1:
+ ba9c097c35a363ab7d2b54f311da454c5715cb7c              778 Packages
+ c6599367602a6d040d2cd3338e3d0b921adaf424              548 Packages.gz
+SHA256:
+ 483de2635a361b0c329c9d73d809537ddc69e0c9755937be44c5b17a769be7bf              778 Packages
+ bb1cbd4c85a6c1a5ae63c4ad4a0e38e917bcac1b737e82b4e4a089e49e232ab2              548 Packages.gz
+SHA512:
+ 1599e74e0f83f161442ea172938f890752e3d29c4a29f604ca1857410d698ba0b0ca9576355c91d6f31a4849d072bb284a5de464e82e673db2da06758a3ca432              778 Packages
+ cd1fd84f62165e4a53ef2d2f5149a701cad60e9dd76dbd592f4d3056a430966d1a54ea2cf5c6bdded6d6bb6bfed3cb2fc7c55e8c881df20c9faf0a70d896650a              548 Packages.gz
