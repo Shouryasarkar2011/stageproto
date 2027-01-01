@@ -2,6 +2,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <notify.h>
 #import <CallKit/CallKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 
@@ -165,6 +166,42 @@ static NSString *HSMSignature(NSArray *layers) {
     return out;
 }
 
+static id HSMStored(NSString *key) {
+    CFPreferencesAppSynchronize(HSMDomain);
+    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, HSMDomain));
+}
+
+static void HSMStore(NSString *key, id value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, HSMDomain);
+    CFPreferencesAppSynchronize(HSMDomain);
+}
+
+static NSDictionary *HSMAppChoices(NSString *bundleID) {
+    NSDictionary *all = HSMStored(@"apps");
+    return (bundleID ? all[bundleID] : nil) ?: @{};
+}
+
+static void HSMSetAppChoice(NSString *bundleID, NSString *key, id value) {
+    if (!bundleID) return;
+    NSMutableDictionary *all = [HSMStored(@"apps") ?: @{} mutableCopy];
+    NSMutableDictionary *one = [HSMAppChoices(bundleID) mutableCopy];
+    one[key] = value;
+    all[bundleID] = one;
+    HSMStore(@"apps", all);
+}
+
+// Frames are kept as fractions of the screen, so they survive rotation
+static NSArray *HSMPack(CGRect f, CGSize s) {
+    return @[@(f.origin.x / s.width), @(f.origin.y / s.height), @(f.size.width / s.width), @(f.size.height / s.height)];
+}
+
+static CGRect HSMUnpack(NSArray *a, CGSize s) {
+    if (a.count != 4) return CGRectZero;
+    CGFloat w = MAX(320, MIN([a[2] doubleValue] * s.width, s.width));
+    CGFloat h = MAX(240, MIN([a[3] doubleValue] * s.height, s.height - 24));
+    return CGRectMake([a[0] doubleValue] * s.width, MAX(0, [a[1] doubleValue] * s.height), w, h);
+}
+
 // The one spring used for every movement
 static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0
@@ -291,6 +328,10 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     CGSize size = self.content.bounds.size;
     self.sceneFrame = CGRectMake(0, 0, self.swapAxes ? size.height : size.width, self.swapAxes ? size.width : size.height);
     [self pushSettings];
+    if ([HSMAppChoices(self.bundleID)[@"remember"] boolValue] && self.card.superview
+        && CGAffineTransformIsIdentity(self.card.transform)) {
+        HSMSetAppChoice(self.bundleID, @"frame", HSMPack(self.card.frame, self.card.superview.bounds.size));
+    }
     for (UIView *view in self.content.subviews) {
         view.transform = CGAffineTransformIdentity;
         view.frame = self.content.bounds;
@@ -355,6 +396,9 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *recents;
 @property (nonatomic, assign) BOOL editingRecents;
 @property (nonatomic, copy) NSString *seenFront;
+@property (nonatomic, assign) BOOL locked;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *queue;
+- (void)handleKey:(UIKeyCommand *)command;
 - (void)minimizeAll;
 - (BOOL)interceptLaunch:(NSString *)bundleID;
 @end
@@ -459,6 +503,13 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [self.bottomStrip addGestureRecognizer:home];
 
     self.recents = [NSMutableArray array];
+    self.queue = [NSMutableArray array];
+    static int lockToken;
+    notify_register_dispatch("com.apple.springboard.lockstate", &lockToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t state = 0;
+        notify_get_state(token, &state);
+        [self setScreenLocked:state != 0];
+    });
     self.sidebar = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.sidebar.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.75];
     self.sidebar.layer.cornerRadius = 18;
@@ -774,6 +825,10 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [self.apps addObject:item];
     if (!CGRectIsEmpty(frame)) [self layout:item frame:frame];
     else if (HSMPref(@"mode", 0) > 1) [self layout:item frame:[self tileFrame:7]];
+    else if ([HSMAppChoices(bundleID)[@"remember"] boolValue]) {
+        CGRect saved = HSMUnpack(HSMAppChoices(bundleID)[@"frame"], self.window.bounds.size);
+        if (!CGRectIsEmpty(saved)) [self layout:item frame:saved];
+    }
     [self raise:item];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         self.launching = nil;
@@ -791,7 +846,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 
 // Returns YES when the tap was turned into a window
 - (BOOL)interceptLaunch:(NSString *)bundleID {
-    if (HSMPref(@"mode", 0) < 1 || !bundleID) return NO;
+    if (HSMPref(@"mode", 0) < 1 || !bundleID || [HSMAppChoices(bundleID)[@"exclude"] boolValue]) return NO;
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
     if ([front isEqualToString:bundleID]) return NO;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -889,6 +944,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [self menuButton:@"Tile" frame:CGRectMake(198, 0, 44, h) action:@selector(tileMenu)],
         [self menuButton:@"Timer" frame:CGRectMake(244, 0, 56, h) action:@selector(timerMenu)],
         [self menuButton:@"Stored Clipboard" frame:CGRectMake(302, 0, 136, h) action:@selector(showClips)],
+        [self menuButton:@"\u266B" frame:CGRectMake(440, 0, 42, h) action:@selector(musicMenu)],
         end];
     left.textColor = color;
     end.textColor = color;
@@ -1214,6 +1270,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
                                      action:action];
         button.tag = i;
         button.tintColor = [UIColor labelColor];
+        button.titleLabel.adjustsFontSizeToFitWidth = YES;
         [self.tiles addSubview:button];
     }
     [self.window.rootViewController.view addSubview:self.tiles];
@@ -1229,12 +1286,21 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 }
 
 - (void)windowMenu {
-    [self dropdown:@[@"Minimize", @"Minimize All", @"Full Screen", @"Close"] columns:1 action:@selector(windowAction:)];
+    [self dropdown:@[@"Minimize", @"Minimize All", @"Full Screen", @"Close", @"Layouts", @"This App"] columns:1
+            action:@selector(windowAction:)];
 }
 
 - (void)windowAction:(UIButton *)sender {
     HSMApp *item = self.active;
     NSInteger choice = sender.tag;
+    if (choice == 4) {
+        [self layoutMenu];
+        return;
+    }
+    if (choice == 5) {
+        [self appMenu];
+        return;
+    }
     [self hideMenu];
     [self islandCollapse];
     if (choice == 1) {
@@ -1246,6 +1312,131 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
             if (choice == 2) [self goFullScreen:item];
             else [self close:item background:YES];
         }
+    }
+}
+
+- (void)layoutMenu {
+    [self dropdown:@[@"Save 1", @"Open 1", @"Save 2", @"Open 2", @"Save 3", @"Open 3"] columns:2
+            action:@selector(layoutPicked:)];
+}
+
+- (void)layoutPicked:(UIButton *)sender {
+    NSString *key = [NSString stringWithFormat:@"layout%ld", (long)(sender.tag / 2 + 1)];
+    BOOL save = sender.tag % 2 == 0;
+    [self hideMenu];
+    [self islandCollapse];
+    CGSize screen = self.window.bounds.size;
+    if (save) {
+        NSMutableArray *entries = [NSMutableArray array];
+        for (HSMApp *item in self.apps) {
+            if (item.minimized || !item.ready) continue;
+            [entries addObject:@{@"id": item.bundleID, @"frame": HSMPack(item.card.frame, screen)}];
+        }
+        // Saving with no window open keeps the old layout
+        if (entries.count) HSMStore(key, entries);
+    } else {
+        [self.queue removeAllObjects];
+        [self.queue addObjectsFromArray:HSMStored(key) ?: @[]];
+    }
+}
+
+// Opens saved windows one at a time
+- (void)openQueued {
+    if (self.launching || self.queue.count == 0) return;
+    NSDictionary *entry = self.queue.firstObject;
+    [self.queue removeObjectAtIndex:0];
+    NSString *bundleID = entry[@"id"];
+    if (![self application:bundleID]) return;
+    CGRect frame = HSMUnpack(entry[@"frame"], self.window.bounds.size);
+    HSMApp *item = [self itemFor:bundleID];
+    if (item) {
+        [self restoreItem:item];
+        [self raise:item];
+        [self animate:item to:frame];
+        return;
+    }
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    [self openBundle:bundleID goHome:(front != nil) frame:frame];
+}
+
+- (NSString *)targetBundle {
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    return front ?: self.active.bundleID;
+}
+
+- (void)appMenu {
+    NSDictionary *choices = HSMAppChoices([self targetBundle]);
+    NSString *remember = [choices[@"remember"] boolValue] ? @"\u2713 Remember Size" : @"Remember Size";
+    NSString *exclude = [choices[@"exclude"] boolValue] ? @"\u2713 Never Window" : @"Never Window";
+    [self dropdown:@[remember, exclude] columns:2 action:@selector(appPicked:)];
+}
+
+- (void)appPicked:(UIButton *)sender {
+    NSString *bundleID = [self targetBundle];
+    NSString *key = sender.tag == 0 ? @"remember" : @"exclude";
+    BOOL on = ![HSMAppChoices(bundleID)[key] boolValue];
+    HSMSetAppChoice(bundleID, key, @(on));
+    HSMApp *item = [self itemFor:bundleID];
+    if (sender.tag == 0 && on && item && !item.minimized) {
+        HSMSetAppChoice(bundleID, @"frame", HSMPack(item.card.frame, self.window.bounds.size));
+    }
+    [self appMenu];
+}
+
+- (void)musicMenu {
+    [self dropdown:@[@"\u23EE", @"\u23EF", @"\u23ED"] columns:3 action:@selector(musicPicked:)];
+}
+
+- (void)musicPicked:(UIButton *)sender {
+    Boolean (*send)(int, CFDictionaryRef) = NULL;
+    void *media = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+    if (media) send = (Boolean (*)(int, CFDictionaryRef))dlsym(media, "MRMediaRemoteSendCommand");
+    int commands[3] = {5, 2, 4};  // previous, play or pause, next
+    if (send) send(commands[sender.tag], NULL);
+}
+
+// Windows vanish on the lock screen and come back after unlocking
+- (void)setScreenLocked:(BOOL)locked {
+    if (locked == self.locked) return;
+    self.locked = locked;
+    if (locked) {
+        [self endExpose:nil];
+        [self hideMenu];
+        [self hideButton];
+        [self islandCollapse];
+        [self.queue removeAllObjects];
+    }
+    self.window.hidden = locked;
+    for (HSMApp *item in self.apps) {
+        if (!item.ready) continue;
+        if (locked) {
+            [item.scene updateSettingsWithBlock:^(HSMSettings *settings) { [settings setForeground:NO]; }];
+        } else {
+            [item pushSettings];
+            item.signature = nil;
+            [item rebuild];
+        }
+    }
+    HSMLog(locked ? @"locked" : @"unlocked");
+}
+
+- (void)handleKey:(UIKeyCommand *)command {
+    if (self.locked) return;
+    NSString *input = command.input;
+    HSMApp *item = self.active;
+    if ([input isEqualToString:@"o"]) {
+        [self showExpose];
+        return;
+    }
+    if (!item || item.closed || !item.ready) return;
+    if ([input isEqualToString:@"w"]) [self close:item background:YES];
+    else if ([input isEqualToString:@"m"]) [self minimize:item];
+    else {
+        NSInteger tile = [input isEqualToString:UIKeyInputLeftArrow] ? 0
+                         : ([input isEqualToString:UIKeyInputRightArrow] ? 1 : 6);
+        [self restoreItem:item];
+        [self raise:item];
+        [self animate:item to:[self tileFrame:tile]];
     }
 }
 
@@ -1677,6 +1868,11 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 
 // Window mode, giving apps back, and re-applying settings that iPadOS has reset
 - (void)tick {
+    if (self.locked) {
+        [self updateActivities];
+        return;
+    }
+    [self openQueued];
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
     NSInteger turn = [[UIApplication sharedApplication] activeInterfaceOrientation];
     if (turn != self.lastOrientation
@@ -1729,7 +1925,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         return;
     }
     // Only an app opened from the Home Screen or Dock, once it has settled
-    if (windowMode && !self.lastFront) {
+    if (windowMode && !self.lastFront && ![HSMAppChoices(front)[@"exclude"] boolValue]) {
         if ([front isEqualToString:self.pendingFront]) {
             self.lastFront = front;
             self.pendingFront = nil;
@@ -1773,6 +1969,39 @@ static void HSMHookHomeButton(void) {
     HSMLog(@"home button hook installed");
 }
 
+static NSArray *(*HSMOriginalKeys)(id, SEL);
+
+static NSArray *HSMKeyCommands(id self, SEL _cmd) {
+    NSMutableArray *commands = [NSMutableArray array];
+    if (HSMOriginalKeys) [commands addObjectsFromArray:HSMOriginalKeys(self, _cmd) ?: @[]];
+    for (NSString *input in @[@"w", @"m", @"o", UIKeyInputLeftArrow, UIKeyInputRightArrow, UIKeyInputUpArrow]) {
+        UIKeyCommand *command = [UIKeyCommand keyCommandWithInput:input
+                                                    modifierFlags:UIKeyModifierControl | UIKeyModifierAlternate
+                                                           action:NSSelectorFromString(@"hsm_key:")];
+        command.wantsPriorityOverSystemBehavior = YES;
+        [commands addObject:command];
+    }
+    return commands;
+}
+
+static void HSMKey(id self, SEL _cmd, UIKeyCommand *command) {
+    [[HSMController shared] handleKey:command];
+}
+
+// Control + Option shortcuts, delivered while SpringBoard has the keyboard
+static void HSMHookKeys(void) {
+    Class cls = [[UIApplication sharedApplication] class];
+    SEL sel = @selector(keyCommands);
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method) return;
+    HSMOriginalKeys = (NSArray *(*)(id, SEL))method_getImplementation(method);
+    class_addMethod(cls, NSSelectorFromString(@"hsm_key:"), (IMP)HSMKey, "v@:@");
+    // Add to SpringBoard's own class so other UIApplication subclasses are untouched
+    if (!class_addMethod(cls, sel, (IMP)HSMKeyCommands, method_getTypeEncoding(method))) {
+        method_setImplementation(method, (IMP)HSMKeyCommands);
+    }
+}
+
 static void HSMHookIconTap(void) {
     SEL sel = NSSelectorFromString(@"activateApplication:fromIcon:location:activationSettings:actions:");
     Method method = class_getInstanceMethod(NSClassFromString(@"SBUIController"), sel);
@@ -1790,5 +2019,6 @@ __attribute__((constructor)) static void HSMStart(void) {
         [[HSMController shared] install];
         HSMHookIconTap();
         HSMHookHomeButton();
+        HSMHookKeys();
     });
 }
