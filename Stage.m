@@ -55,6 +55,9 @@
 + (instancetype)sharedInstance;
 - (SBApplication *)applicationWithBundleIdentifier:(NSString *)identifier;
 @end
+@interface UIImage (HSM)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(int)format scale:(CGFloat)scale;
+@end
 @interface RBSTarget : NSObject
 + (instancetype)targetWithPid:(int)pid;
 @end
@@ -176,6 +179,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIView *content;
 @property (nonatomic, strong) UIView *bar;
+@property (nonatomic, strong) UIView *skin;
 @property (nonatomic, strong) NSMutableArray<UIView *> *handles;
 @property (nonatomic, strong) UITapGestureRecognizer *twice;
 @property (nonatomic, assign) NSInteger style;
@@ -347,6 +351,9 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, strong) NSDate *timerEnd;
 @property (nonatomic, copy) NSString *lastLive;
 @property (nonatomic, assign) NSInteger lastOrientation;
+@property (nonatomic, strong) UIScrollView *sidebar;
+@property (nonatomic, strong) NSMutableArray<NSString *> *recents;
+- (void)minimizeAll;
 - (BOOL)interceptLaunch:(NSString *)bundleID;
 @end
 
@@ -445,6 +452,16 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     up.numberOfTouchesRequired = 3;
     [self.bottomStrip addGestureRecognizer:up];
     [root insertSubview:self.bottomStrip atIndex:0];
+    UISwipeGestureRecognizer *home = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(minimizeAll)];
+    home.direction = UISwipeGestureRecognizerDirectionUp;
+    [self.bottomStrip addGestureRecognizer:home];
+
+    self.recents = [NSMutableArray array];
+    self.sidebar = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.sidebar.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.75];
+    self.sidebar.layer.cornerRadius = 18;
+    self.sidebar.hidden = YES;
+    [root addSubview:self.sidebar];
     [self orient];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rotated)
                                                  name:UIDeviceOrientationDidChangeNotification object:nil];
@@ -493,7 +510,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 - (void)layoutChrome {
     CGSize s = self.window.bounds.size;
     self.button.transform = CGAffineTransformIdentity;
-    self.button.frame = CGRectMake(s.width - 72, s.height / 2.0 - 22, 44, 44);
+    self.button.frame = CGRectMake(s.width - 136, s.height / 2.0 - 22, 44, 44);
+    self.sidebar.hidden = YES;
     self.tab.frame = CGRectMake(s.width - 18, s.height / 2.0 - 40, 18, 80);
     self.edge.frame = CGRectMake(0, 60, 14, s.height - 120);
     CGRect strip = self.strip.frame;
@@ -518,15 +536,101 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     }, nil);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideButton) object:nil];
     [self performSelector:@selector(hideButton) withObject:nil afterDelay:HSMPref(@"hideDelay", 4)];
+    [self showSidebar];
 }
 
 - (void)hideButton {
+    [self hideSidebar];
     HSMAnimate(^{
         self.button.alpha = 0;
         self.button.transform = CGAffineTransformMakeTranslation(50, 0);
     }, ^(BOOL finished) {
         if (self.button.alpha == 0) self.button.hidden = YES;
     });
+}
+
+- (void)remember:(NSString *)bundleID {
+    if (!bundleID) return;
+    [self.recents removeObject:bundleID];
+    [self.recents insertObject:bundleID atIndex:0];
+    if (self.recents.count > 8) [self.recents removeLastObject];
+}
+
+// Open windows first, then recently used apps
+- (void)showSidebar {
+    NSMutableOrderedSet<NSString *> *list = [NSMutableOrderedSet orderedSet];
+    for (HSMApp *item in self.apps) [list addObject:item.bundleID];
+    [list addObjectsFromArray:self.recents];
+    if (list.count == 0) return;
+    [self.sidebar.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    CGSize s = self.window.bounds.size;
+    CGFloat height = MIN(list.count * 56 + 8, s.height - 120);
+    self.sidebar.frame = CGRectMake(s.width - 82, (s.height - height) / 2.0, 60, height);
+    self.sidebar.contentSize = CGSizeMake(60, list.count * 56 + 8);
+    for (NSUInteger i = 0; i < list.count; i++) {
+        NSString *bundleID = list[i];
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+        button.frame = CGRectMake(8, 8 + i * 56, 44, 44);
+        UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2
+                                                                    scale:[UIScreen mainScreen].scale];
+        [button setImage:icon forState:UIControlStateNormal];
+        button.accessibilityIdentifier = bundleID;
+        button.alpha = [self itemFor:bundleID] ? 1.0 : 0.55;
+        [button addTarget:self action:@selector(switchTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.sidebar addSubview:button];
+    }
+    self.sidebar.hidden = NO;
+    self.sidebar.transform = CGAffineTransformMakeTranslation(90, 0);
+    HSMAnimate(^{ self.sidebar.transform = CGAffineTransformIdentity; }, nil);
+    [self raiseStrip];
+}
+
+- (void)hideSidebar {
+    if (self.sidebar.hidden) return;
+    HSMAnimate(^{ self.sidebar.transform = CGAffineTransformMakeTranslation(90, 0); }, ^(BOOL finished) {
+        if (self.sidebar.transform.tx > 0) self.sidebar.hidden = YES;
+    });
+}
+
+- (void)switchTapped:(UIButton *)sender {
+    NSString *bundleID = sender.accessibilityIdentifier;
+    [self hideButton];
+    NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
+    if ([bundleID isEqualToString:front]) return;
+    [self openBundle:bundleID goHome:(front != nil) frame:CGRectZero];
+}
+
+- (void)minimizeAll {
+    [self endExpose:nil];
+    [self hideMenu];
+    for (HSMApp *item in self.apps) if (item.ready) [self minimize:item];
+}
+
+// Opaque, frosted or glass title bar
+- (void)buildSkin:(HSMApp *)item {
+    [item.skin removeFromSuperview];
+    item.skin = nil;
+    NSInteger texture = (NSInteger)HSMPref(@"texture", 0);
+    item.card.backgroundColor = texture ? [UIColor clearColor] : [UIColor secondarySystemBackgroundColor];
+    item.card.layer.borderWidth = texture == 2 ? 1.5 : 0;
+    item.card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.55].CGColor;
+    if (!texture) return;
+    UIBlurEffectStyle style = texture == 2 ? UIBlurEffectStyleSystemUltraThinMaterial : UIBlurEffectStyleSystemThickMaterial;
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
+    glass.frame = CGRectMake(0, 0, item.card.bounds.size.width, HSMBar);
+    glass.userInteractionEnabled = NO;
+    if (texture == 2) {
+        // A bright sheen along the top edge, fading downwards
+        CAGradientLayer *sheen = [CAGradientLayer layer];
+        sheen.frame = CGRectMake(0, 0, 2000, HSMBar);
+        sheen.colors = @[(id)[UIColor colorWithWhite:1 alpha:0.45].CGColor,
+                         (id)[UIColor colorWithWhite:1 alpha:0.05].CGColor,
+                         (id)[UIColor colorWithWhite:1 alpha:0.18].CGColor];
+        [glass.contentView.layer addSublayer:sheen];
+        glass.clipsToBounds = YES;
+    }
+    item.skin = glass;
+    [item.card insertSubview:glass atIndex:0];
 }
 
 - (void)openFrontApp {
@@ -564,6 +668,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         return;
     }
     if (self.launching) return;
+    [self remember:bundleID];
+    self.lastFront = nil;
     self.launching = bundleID;
     self.busyUntil = CFAbsoluteTimeGetCurrent() + 6.0;
     if (goHome) HSMGoHome();
@@ -682,6 +788,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [self buildControls:item];
     }
     item.content.frame = CGRectMake(0, HSMBar, w, h - HSMBar);
+    item.skin.frame = CGRectMake(0, 0, w, HSMBar);
     for (UIView *handle in item.handles) {
         CGFloat side = handle.bounds.size.width;
         handle.center = CGPointMake((handle.tag % 2) ? w - side / 2.0 : side / 2.0,
@@ -1246,7 +1353,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     item.content.clipsToBounds = YES;
     [item.card addSubview:item.content];
     [self buildHandles:item];
-    item.style = (NSInteger)(HSMPref(@"controlStyle", 0) * 10 + HSMPref(@"handleStyle", 0));
+    [self buildSkin:item];
+    item.style = (NSInteger)(HSMPref(@"texture", 0) * 100 + HSMPref(@"controlStyle", 0) * 10 + HSMPref(@"handleStyle", 0));
     [self layout:item frame:item.card.frame];
 
     UIView *root = self.window.rootViewController.view;
@@ -1301,6 +1409,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [root bringSubviewToFront:self.strip];
     [root bringSubviewToFront:self.edge];
     [root bringSubviewToFront:self.bottomStrip];
+    [root bringSubviewToFront:self.sidebar];
+    [root bringSubviewToFront:self.button];
     [root bringSubviewToFront:self.island];
     if (self.menu) [root bringSubviewToFront:self.menu];
     if (self.tiles) [root bringSubviewToFront:self.tiles];
@@ -1535,15 +1645,17 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         || !CGSizeEqualToSize(self.window.bounds.size, [UIScreen mainScreen].bounds.size)) [self orient];
     if (front) [self endExpose:nil];
     [self updateActivities];
+    [self remember:front && ![front isEqualToString:self.recents.firstObject] ? front : nil];
     self.island.hidden = front != nil;
     if (front && self.islandOpen) [self islandCollapse];
     [self refreshLive];
-    NSInteger style = (NSInteger)(HSMPref(@"controlStyle", 0) * 10 + HSMPref(@"handleStyle", 0));
+    NSInteger style = (NSInteger)(HSMPref(@"texture", 0) * 100 + HSMPref(@"controlStyle", 0) * 10 + HSMPref(@"handleStyle", 0));
     for (HSMApp *item in self.apps) {
         if (item.style == style) continue;
         item.style = style;
         [self buildControls:item];
         [self buildHandles:item];
+        [self buildSkin:item];
         if (!item.minimized) [self layout:item frame:item.card.frame];
     }
     self.corner.hidden = !(HSMPref(@"mode", 0) > 0 && front && ![self itemFor:front]);
@@ -1558,6 +1670,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     }
     if (CFAbsoluteTimeGetCurrent() < self.busyUntil) return;
     if (!front) {
+        if (self.lastFront) [self minimizeAll];
         self.lastFront = nil;
         self.pendingFront = nil;
         return;
@@ -1567,6 +1680,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         if (!item.ready || ![item.bundleID isEqualToString:front]) continue;
         if (windowMode) {
             self.busyUntil = CFAbsoluteTimeGetCurrent() + 1.5;
+            self.lastFront = nil;
             HSMGoHome();
             [self restoreItem:item];
             [self raise:item];
@@ -1601,6 +1715,25 @@ static void HSMActivate(id self, SEL _cmd, void *app, void *icon, void *location
     HSMOriginalActivate(self, _cmd, app, icon, location, settings, actions);
 }
 
+static void (*HSMOriginalHome)(id, SEL);
+
+static void HSMHomePressed(id self, SEL _cmd) {
+    HSMOriginalHome(self, _cmd);
+    [[HSMController shared] minimizeAll];
+}
+
+static void HSMHookHomeButton(void) {
+    Method method = class_getInstanceMethod(NSClassFromString(@"SBHomeHardwareButtonActions"),
+                                            NSSelectorFromString(@"performSinglePressUpActions"));
+    if (!method || method_getNumberOfArguments(method) != 2) {
+        HSMLog(@"home button hook unavailable");
+        return;
+    }
+    HSMOriginalHome = (void (*)(id, SEL))method_getImplementation(method);
+    method_setImplementation(method, (IMP)HSMHomePressed);
+    HSMLog(@"home button hook installed");
+}
+
 static void HSMHookIconTap(void) {
     SEL sel = NSSelectorFromString(@"activateApplication:fromIcon:location:activationSettings:actions:");
     Method method = class_getInstanceMethod(NSClassFromString(@"SBUIController"), sel);
@@ -1617,5 +1750,6 @@ __attribute__((constructor)) static void HSMStart(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [[HSMController shared] install];
         HSMHookIconTap();
+        HSMHookHomeButton();
     });
 }
