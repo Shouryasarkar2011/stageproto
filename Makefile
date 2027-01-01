@@ -8,7 +8,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = StageProto
 StageProto_FILES = Stage.m
 StageProto_CFLAGS = -fobjc-arc
-StageProto_FRAMEWORKS = UIKit CoreGraphics QuartzCore
+StageProto_FRAMEWORKS = UIKit CoreGraphics QuartzCore CallKit AudioToolbox
 
 BUNDLE_NAME = StageCC
 StageCC_FILES = StageCC.m

@@ -179,6 +179,24 @@
 			<key>label</key>
 			<string>Flip keyboard 180°</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Resizing</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.stageproto.prefs</string>
+			<key>key</key>
+			<string>flexResize</string>
+			<key>label</key>
+			<string>Flex resize (stretch while dragging)</string>
+		</dict>
 	</array>
 </dict>
 </plist>
