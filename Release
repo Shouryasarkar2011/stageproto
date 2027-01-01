@@ -1,20 +1,20 @@
 Architectures: iphoneos-arm64
 Codename: ios
 Components: main
-Date: Fri, 01 Jan 2027 06:44:40 +0000
+Date: Fri, 01 Jan 2027 06:49:30 +0000
 Description: StageProto repository
 Label: StageProto
 Origin: StageProto
 Suite: stable
 MD5Sum:
- 4696b87171a65291d5a7aa9ca557e800              778 Packages
- 923d9eee33467ce4529b5c6e7327cd20              548 Packages.gz
+ 196603c31b7c2666fc3de7eb56af2e70              780 Packages
+ b3529810d87a502a9e97b7befd626e01              547 Packages.gz
 SHA1:
- 84ca8963c04fc0a89448b434923b2d47f44fa69d              778 Packages
- 92249954ea1f837d283ad916bf4d8fed72993f84              548 Packages.gz
+ 1035652762fddb30182a0e43087bdb7afc95c310              780 Packages
+ 3d075c3052b1d234e8e0ea6bb47b430b0d01ea09              547 Packages.gz
 SHA256:
- dc57b07b66c8021252555155dae5c26ff8e7654af593587d50f9801afab220a0              778 Packages
- 2f5ee50237d2d2b93384f5d8654755b8de0751a5e768a5fed46f658d7cd2656e              548 Packages.gz
+ 5720955fe318c4711d3d0830884edc8a87b4de6711448377a620fba1487f8340              780 Packages
+ 627b3035ffd5bf1bfc481f8f845bb0d75b08a55961afdb2f2a4ab5469fa722d0              547 Packages.gz
 SHA512:
- c0f5940406a2bb555a8d36294435da8a37e819f6baf3db771eced8122486effcc6b3c959c82f3742a103b88505061ed165ce9dc71e70367934110bf65c76b14a              778 Packages
- 75609e03df17d27852f3b826b649963b5c93afb6c2f2da53b91eeda4979f2036ae9d5be3af0861f56968edbc05a5a735a5d47ec5f3a0e0a9ea03434c7d7a0151              548 Packages.gz
+ 00659afe70dd5c2a3b67ed0e93a7c5742d2411dbce487e459f45bec2ca36840cce034479af967be8dceb86d5ce36c4aeaa5cda712b583c9c6cc533acbd6f7241              780 Packages
+ d0a5784ffce400c5965726a8e477de5238191fee65273c69709ec26c7dc9a2cbe3f241c1cac2d49dd4a5aa0a648adde6c265c34d3a5e38b344a8f3655f56c1d4              547 Packages.gz
