@@ -353,6 +353,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, assign) NSInteger lastOrientation;
 @property (nonatomic, strong) UIScrollView *sidebar;
 @property (nonatomic, strong) NSMutableArray<NSString *> *recents;
+@property (nonatomic, assign) BOOL editingRecents;
+@property (nonatomic, copy) NSString *seenFront;
 - (void)minimizeAll;
 - (BOOL)interceptLaunch:(NSString *)bundleID;
 @end
@@ -577,23 +579,59 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         button.accessibilityIdentifier = bundleID;
         button.alpha = [self itemFor:bundleID] ? 1.0 : 0.55;
         [button addTarget:self action:@selector(switchTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [button addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(recentHeld:)]];
         [self.sidebar addSubview:button];
+        // Minus badge for recent apps that have no open window
+        if (self.editingRecents && ![self itemFor:bundleID]) {
+            UIButton *badge = [self menuButton:@"\u2212" frame:CGRectMake(36, i * 56 + 2, 22, 22)
+                                        action:@selector(removeRecent:)];
+            badge.backgroundColor = [UIColor systemRedColor];
+            badge.layer.cornerRadius = 11;
+            badge.accessibilityIdentifier = bundleID;
+            [self.sidebar addSubview:badge];
+        }
     }
+    if (self.sidebar.hidden) self.sidebar.transform = CGAffineTransformMakeTranslation(90, 0);
     self.sidebar.hidden = NO;
-    self.sidebar.transform = CGAffineTransformMakeTranslation(90, 0);
     HSMAnimate(^{ self.sidebar.transform = CGAffineTransformIdentity; }, nil);
     [self raiseStrip];
 }
 
 - (void)hideSidebar {
+    self.editingRecents = NO;
     if (self.sidebar.hidden) return;
     HSMAnimate(^{ self.sidebar.transform = CGAffineTransformMakeTranslation(90, 0); }, ^(BOOL finished) {
         if (self.sidebar.transform.tx > 0) self.sidebar.hidden = YES;
     });
 }
 
+- (void)keepSidebarOpen {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideButton) object:nil];
+    [self performSelector:@selector(hideButton) withObject:nil afterDelay:8];
+}
+
+- (void)recentHeld:(UILongPressGestureRecognizer *)hold {
+    if (hold.state != UIGestureRecognizerStateBegan) return;
+    self.editingRecents = YES;
+    [self keepSidebarOpen];
+    [self showSidebar];
+}
+
+- (void)removeRecent:(UIButton *)sender {
+    [self.recents removeObject:sender.accessibilityIdentifier];
+    [self keepSidebarOpen];
+    if (self.apps.count == 0 && self.recents.count == 0) [self hideButton];
+    else [self showSidebar];
+}
+
 - (void)switchTapped:(UIButton *)sender {
     NSString *bundleID = sender.accessibilityIdentifier;
+    // While badges are showing, a tap on an icon just leaves editing
+    if (self.editingRecents) {
+        self.editingRecents = NO;
+        [self showSidebar];
+        return;
+    }
     [self hideButton];
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
     if ([bundleID isEqualToString:front]) return;
@@ -1645,7 +1683,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         || !CGSizeEqualToSize(self.window.bounds.size, [UIScreen mainScreen].bounds.size)) [self orient];
     if (front) [self endExpose:nil];
     [self updateActivities];
-    [self remember:front && ![front isEqualToString:self.recents.firstObject] ? front : nil];
+    if (front && ![front isEqualToString:self.seenFront]) [self remember:front];
+    self.seenFront = front;
     self.island.hidden = front != nil;
     if (front && self.islandOpen) [self islandCollapse];
     [self refreshLive];

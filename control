@@ -1,6 +1,6 @@
 Package: com.stageproto.tweak
 Name: StageProto
-Version: 0.9.0
+Version: 0.9.1
 Architecture: iphoneos-arm64
 Description: Stage Manager style windowing for iPadOS 15. Derived from HyperFloat by LF-Repo and GodDancing.
 Maintainer: Shouryasarkar2011
