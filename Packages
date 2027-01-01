@@ -1,17 +1,17 @@
 Package: com.stageproto.tweak
 Architecture: iphoneos-arm64
-Version: 0.8.0
+Version: 0.9.0
 Section: Tweaks
 Maintainer: Shouryasarkar2011
 Installed-Size: 276
 Depends: mobilesubstrate, preferenceloader, com.opa334.ccsupport, firmware (>= 15.0)
 Conflicts: com.lf.hyperfloat
-Filename: debs/com.stageproto.tweak_0.8.0_iphoneos-arm64.deb
-Size: 40972
-MD5sum: 1b2feed946cc36a51cd1bf4ac258cd81
-SHA1: 50077f2de3d50580775deb365123cf069bb8869e
-SHA256: b106b02d9c4bc7bee6b2816208e444674dd4c3f7b96b5a85354e161d4715a1ea
-SHA512: bf7a9d249e1302790b0d7dfa6a6908b0bd93972fb536f9bcaf798d2ad52a90783bc71fa0c835c05f01735a3f1eb4ec1adf57efb2a4e835b8410a0ee6f7bcb09e
+Filename: debs/com.stageproto.tweak_0.9.0_iphoneos-arm64.deb
+Size: 43332
+MD5sum: a57418e9456aac5f91c6b90c5a551e7a
+SHA1: aa2737065dd37a80ae0602b29b43c0c62b6257e3
+SHA256: 061216dc3a527c20bb33b1897e0b03f468add1979f80a2c5397f25e85f1f0c63
+SHA512: 5ab312082efc94e12b9e6cf704686f0d3a52a89a96e593881cadcbe117a5a13dffed969d5d0952fab1b474c4985f76932af60148f546f7d86dabba92ed1b45ad
 Description: Stage Manager style windowing for iPadOS 15. Derived from HyperFloat by LF-Repo and GodDancing.
 Name: StageProto
 Author: Shouryasarkar2011
