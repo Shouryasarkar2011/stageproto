@@ -8,7 +8,8 @@ Stage Manager style windowing tweak for jailbroken iPads (rootless). Developed f
 - Move, resize from four corners, snap and tile, double-tap the title bar
 - Default, Pill and Mac window controls; Box, Curved and Invisible handles
 - Scrolling live thumbnails for minimized windows
-- Menu bar and a center pill showing now playing and charging
+- Menu bar and a center pill with timer, call time, music controls, now playing and charging
+- Saved layouts, per-app settings, lock screen handling, keyboard shortcuts
 - Keyboard drawn outside the window
 
 ## Requirements
@@ -21,7 +22,7 @@ Run the "Build StageProto" workflow in the Actions tab and download the artifact
 
 ## Known limits
 
-Locking the screen with windows open is not handled. Many live apps can exhaust memory on 2 GB devices.
+Many live apps can exhaust memory on 2 GB devices.
 
 ## Credits
 

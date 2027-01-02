@@ -73,6 +73,9 @@
 
 static void HSMLog(NSString *text) {
     NSString *path = @"/var/mobile/Documents/stage.log";
+    if ([[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileSize] > 200000) {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    }
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], text];
     NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
     if (!file) {
@@ -89,7 +92,6 @@ static CFStringRef const HSMDomain = CFSTR("com.stageproto.prefs");
 
 // Settings page and Control Centre toggle write these
 static double HSMPref(NSString *key, double fallback) {
-    CFPreferencesAppSynchronize(HSMDomain);
     id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, HSMDomain));
     return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
 }
@@ -226,6 +228,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, strong) id layerManager;
 @property (nonatomic, copy) NSString *signature;
 @property (nonatomic, assign) CGRect originalFrame;
+@property (nonatomic, assign) NSInteger originalOrientation;
 @property (nonatomic, assign) CGRect sceneFrame;
 @property (nonatomic, assign) CGRect startFrame;
 @property (nonatomic, assign) CGRect restoreFrame;
@@ -260,7 +263,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     host.bounds = CGRectMake(0, 0, MIN(fixed.size.width, fixed.size.height), MAX(fixed.size.width, fixed.size.height));
     host.center = CGPointMake(CGRectGetMidX(self.keyboard.bounds), CGRectGetMidY(self.keyboard.bounds));
     host.transform = CGAffineTransformMakeRotation(angle);
-    HSMLog([NSString stringWithFormat:@"keyboard angle %.2f", angle]);
 }
 
 // Window layers go into the card, keyboard layers go onto the full screen
@@ -288,7 +290,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
                 host = [[cls alloc] initWithSceneLayer:layer];
             }
         } @catch (NSException *e) { HSMLog(e.reason ?: @"host error"); }
-        HSMLog([NSString stringWithFormat:@"layer %@ host=%@", [layer description], NSStringFromClass([host class])]);
         if (!host) continue;
         UIView *parent = isKeyboard ? (UIView *)self.keyboard : self.content;
         [parent addSubview:host];
@@ -346,6 +347,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     RBSAssertion *assertion = self.assertion;
     UIView *card = self.card;
     CGRect frame = self.originalFrame;
+    NSInteger orientation = self.originalOrientation;
     card.userInteractionEnabled = NO;
     [self.keyboard removeFromSuperview];
     HSMAnimate(^{
@@ -354,6 +356,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     }, ^(BOOL finished) {
         [scene updateSettingsWithBlock:^(HSMSettings *settings) {
             [settings setFrame:frame];
+            if (orientation > 0) [settings setInterfaceOrientation:orientation];
             if (background) [settings setForeground:NO];
         }];
         [assertion invalidate];
@@ -363,7 +366,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 
 @end
 
-@interface HSMController : NSObject <UIScrollViewDelegate, UIDropInteractionDelegate, UIDragInteractionDelegate>
+@interface HSMController : NSObject <UIScrollViewDelegate>
 @property (nonatomic, strong) HSMWindow *window;
 @property (nonatomic, strong) NSMutableArray<HSMApp *> *apps;
 @property (nonatomic, strong) UIButton *button;
@@ -386,7 +389,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 @property (nonatomic, copy) NSString *nowPlaying;
 @property (nonatomic, strong) UIView *bottomStrip;
 @property (nonatomic, strong) UIView *expose;
-@property (nonatomic, strong) NSMutableArray *clips;
 @property (nonatomic, strong) CXCallObserver *calls;
 @property (nonatomic, strong) NSDate *callStart;
 @property (nonatomic, strong) NSDate *timerEnd;
@@ -488,8 +490,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     self.island.clipsToBounds = YES;
     [self.island addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(islandTapped)]];
     [root addSubview:self.island];
-    self.clips = [NSMutableArray array];
-    [self.island addInteraction:[[UIDropInteraction alloc] initWithDelegate:self]];
     self.calls = [CXCallObserver new];
 
     self.bottomStrip = [[UIView alloc] initWithFrame:CGRectZero];
@@ -530,6 +530,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 
 // SpringBoard already turns its windows, so ours only follows the screen size
 - (void)orient {
+    if (self.locked) return;  // the next tick after unlocking picks the change up
     [self endExpose:nil];
     self.lastOrientation = [[UIApplication sharedApplication] activeInterfaceOrientation];
     CGRect b = [UIScreen mainScreen].bounds;
@@ -690,6 +691,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 }
 
 - (void)minimizeAll {
+    if (self.locked) return;
     [self endExpose:nil];
     [self hideMenu];
     for (HSMApp *item in self.apps) if (item.ready) [self minimize:item];
@@ -803,6 +805,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     item.bundleID = bundleID;
     item.name = [[self application:bundleID] displayName] ?: bundleID;
     item.originalFrame = [[scene settings] frame];
+    item.originalOrientation = [[scene settings] interfaceOrientation];
     if (CGRectIsEmpty(item.originalFrame)) item.originalFrame = [UIScreen mainScreen].fixedCoordinateSpace.bounds;
     NSInteger now = [[UIApplication sharedApplication] activeInterfaceOrientation];
     item.orientation = now > 0 ? now : UIInterfaceOrientationPortrait;
@@ -839,7 +842,11 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (item.closed) return;
             item.ready = YES;
-            [UIView animateWithDuration:0.2 animations:^{ item.card.alpha = 1; }];
+            item.card.transform = CGAffineTransformMakeScale(0.9, 0.9);
+            HSMAnimate(^{
+                item.card.alpha = 1;
+                item.card.transform = CGAffineTransformIdentity;
+            }, nil);
         });
     });
 }
@@ -876,10 +883,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 - (void)layout:(HSMApp *)item frame:(CGRect)f {
     item.card.frame = f;
     CGFloat w = f.size.width, h = f.size.height;
-    if (item.bar.bounds.size.width != w) {
-        item.bar.frame = CGRectMake(0, 0, w, HSMBar);
-        [self buildControls:item];
-    }
+    item.bar.frame = CGRectMake(0, 0, w, HSMBar);
+    if (item.bar.subviews.count == 0) [self buildControls:item];
     item.content.frame = CGRectMake(0, HSMBar, w, h - HSMBar);
     item.skin.frame = CGRectMake(0, 0, w, HSMBar);
     for (UIView *handle in item.handles) {
@@ -917,7 +922,18 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     button.tintColor = [UIColor whiteColor];
     [button setTitle:title forState:UIControlStateNormal];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:self action:@selector(pressDown:) forControlEvents:UIControlEventTouchDown];
+    [button addTarget:self action:@selector(pressUp:)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     return button;
+}
+
+- (void)pressDown:(UIButton *)button {
+    HSMAnimate(^{ button.transform = CGAffineTransformMakeScale(0.9, 0.9); }, nil);
+}
+
+- (void)pressUp:(UIButton *)button {
+    HSMAnimate(^{ button.transform = CGAffineTransformIdentity; }, nil);
 }
 
 - (UILabel *)menuLabel:(NSString *)text frame:(CGRect)frame align:(NSTextAlignment)align {
@@ -943,8 +959,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [self menuButton:@"Window" frame:CGRectMake(126, 0, 70, h) action:@selector(windowMenu)],
         [self menuButton:@"Tile" frame:CGRectMake(198, 0, 44, h) action:@selector(tileMenu)],
         [self menuButton:@"Timer" frame:CGRectMake(244, 0, 56, h) action:@selector(timerMenu)],
-        [self menuButton:@"Stored Clipboard" frame:CGRectMake(302, 0, 136, h) action:@selector(showClips)],
-        [self menuButton:@"\u266B" frame:CGRectMake(440, 0, 42, h) action:@selector(musicMenu)],
+        [self menuButton:@"\u266B" frame:CGRectMake(304, 0, 44, h) action:@selector(musicMenu)],
         end];
     left.textColor = color;
     end.textColor = color;
@@ -1018,99 +1033,6 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [self islandCollapse];
 }
 
-- (void)keepClip:(id)object {
-    if (!object) return;
-    [self.clips removeObject:object];
-    [self.clips insertObject:object atIndex:0];
-    if (self.clips.count > 20) [self.clips removeLastObject];
-}
-
-- (BOOL)dropInteraction:(UIDropInteraction *)interaction canHandleSession:(id<UIDropSession>)session {
-    return [session canLoadObjectsOfClass:[UIImage class]] || [session canLoadObjectsOfClass:[NSString class]];
-}
-
-- (UIDropProposal *)dropInteraction:(UIDropInteraction *)interaction sessionDidUpdate:(id<UIDropSession>)session {
-    return [[UIDropProposal alloc] initWithDropOperation:UIDropOperationCopy];
-}
-
-- (void)dropInteraction:(UIDropInteraction *)interaction performDrop:(id<UIDropSession>)session {
-    Class kind = [session canLoadObjectsOfClass:[UIImage class]] ? [UIImage class] : [NSString class];
-    [session loadObjectsOfClass:kind completion:^(NSArray *objects) {
-        for (id object in objects) [self keepClip:object];
-        HSMLog([NSString stringWithFormat:@"dropped %lu", (unsigned long)objects.count]);
-    }];
-}
-
-- (void)saveCopied {
-    UIPasteboard *board = [UIPasteboard generalPasteboard];
-    [self keepClip:board.hasImages ? (id)board.image : (id)board.string];
-    [self showClips];
-}
-
-// Horizontal list: tap an item to copy it, or hold and drag it out
-- (void)showClips {
-    [self vanish:self.tiles];
-    CGFloat w = MIN(620, self.window.bounds.size.width - 24);
-    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake((self.window.bounds.size.width - w) / 2.0, 52, w, 136)];
-    panel.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    panel.layer.cornerRadius = 16;
-    UIButton *save = [self menuButton:@"+ Save copied item" frame:CGRectMake(0, 0, w, 34) action:@selector(saveCopied)];
-    save.tintColor = [UIColor labelColor];
-    [panel addSubview:save];
-    UIScrollView *list = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 38, w - 16, 90)];
-    for (NSUInteger i = 0; i < self.clips.count; i++) {
-        id object = self.clips[i];
-        UIView *cell = [[UIView alloc] initWithFrame:CGRectMake(i * 108, 0, 100, 90)];
-        cell.backgroundColor = [UIColor tertiarySystemBackgroundColor];
-        cell.layer.cornerRadius = 10;
-        cell.clipsToBounds = YES;
-        cell.tag = (NSInteger)i;
-        if ([object isKindOfClass:[UIImage class]]) {
-            UIImageView *image = [[UIImageView alloc] initWithFrame:cell.bounds];
-            image.image = object;
-            image.contentMode = UIViewContentModeScaleAspectFill;
-            [cell addSubview:image];
-        } else {
-            UILabel *label = [[UILabel alloc] initWithFrame:CGRectInset(cell.bounds, 6, 6)];
-            label.text = object;
-            label.numberOfLines = 5;
-            label.font = [UIFont systemFontOfSize:11];
-            label.textColor = [UIColor labelColor];
-            [cell addSubview:label];
-        }
-        UIDragInteraction *drag = [[UIDragInteraction alloc] initWithDelegate:self];
-        drag.enabled = YES;
-        [cell addInteraction:drag];
-        [cell addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(copyClip:)]];
-        [list addSubview:cell];
-    }
-    list.contentSize = CGSizeMake(self.clips.count * 108, 90);
-    [panel addSubview:list];
-    self.tiles = panel;
-    [self.window.rootViewController.view addSubview:panel];
-    [self appear:panel];
-    SEL hide = self.islandOpen ? @selector(islandCollapse) : @selector(hideMenu);
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:hide object:nil];
-    [self performSelector:hide withObject:nil afterDelay:20];
-}
-
-- (void)copyClip:(UITapGestureRecognizer *)tap {
-    if (tap.view.tag >= (NSInteger)self.clips.count) return;
-    id object = self.clips[tap.view.tag];
-    UIPasteboard *board = [UIPasteboard generalPasteboard];
-    if ([object isKindOfClass:[UIImage class]]) board.image = object;
-    else board.string = object;
-    tap.view.alpha = 0.4;
-    HSMAnimate(^{ tap.view.alpha = 1; }, nil);
-}
-
-- (NSArray<UIDragItem *> *)dragInteraction:(UIDragInteraction *)interaction itemsForBeginningSession:(id<UIDragSession>)session {
-    NSInteger index = interaction.view.tag;
-    if (index >= (NSInteger)self.clips.count) return @[];
-    id<NSItemProviderWriting> object = self.clips[index];
-    return @[[[UIDragItem alloc] initWithItemProvider:[[NSItemProvider alloc] initWithObject:object]]];
-}
-
 // All open windows in a grid
 - (void)showExpose {
     if (self.expose || self.apps.count == 0) return;
@@ -1123,6 +1045,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     [blur addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(exposeDismissed)]];
     [root addSubview:blur];
     self.expose = blur;
+    blur.alpha = 0;
+    [UIView animateWithDuration:0.25 animations:^{ blur.alpha = 1; }];
 
     NSInteger count = self.apps.count, columns = (NSInteger)ceil(sqrt((double)count));
     NSInteger rows = (count + columns - 1) / columns;
@@ -1168,7 +1092,9 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     if (!self.expose) return;
     UIView *blur = self.expose;
     self.expose = nil;
-    [blur removeFromSuperview];
+    blur.userInteractionEnabled = NO;
+    [UIView animateWithDuration:0.25 animations:^{ blur.alpha = 0; }
+                     completion:^(BOOL finished) { [blur removeFromSuperview]; }];
     for (HSMApp *item in [self.apps copy]) {
         [item.cover removeFromSuperview];
         item.cover = nil;
@@ -1406,6 +1332,9 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [self islandCollapse];
         [self.queue removeAllObjects];
     }
+    // Otherwise unlocking looks like leaving an app, which minimises everything
+    self.lastFront = nil;
+    self.busyUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     self.window.hidden = locked;
     for (HSMApp *item in self.apps) {
         if (!item.ready) continue;
@@ -1495,6 +1424,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [hit addSubview:pill];
         UITapGestureRecognizer *once = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(pillTapped:)];
         [once requireGestureRecognizerToFail:item.twice];
+        hit.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
         [hit addGestureRecognizer:once];
         [item.bar addSubview:hit];
     } else {
@@ -1512,6 +1442,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     capsule.backgroundColor = [UIColor tertiarySystemFillColor];
     capsule.layer.cornerRadius = (HSMBar - 4) / 2.0;
     capsule.clipsToBounds = YES;
+    capsule.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     NSArray *titles = @[@"\u2715", @"\u2212", @"\u2922"];
     NSArray *actions = @[@"closeTapped:", @"minimizeTapped:", @"fullScreenTapped:"];
     for (NSInteger i = 0; i < 3; i++) {
@@ -1567,7 +1498,8 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
     CGFloat w = MIN(HSMPref(@"windowWidth", 600), s.width - 40), h = MIN(472, s.height - 120);
     item.card = [[UIView alloc] initWithFrame:CGRectMake(MIN(190 + step, s.width - w), 60 + step, w, h)];
     item.card.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    item.card.layer.cornerRadius = 14;
+    item.card.layer.cornerRadius = 16;
+    item.card.layer.cornerCurve = kCACornerCurveContinuous;
     item.card.clipsToBounds = YES;
 
     item.bar = [[UIView alloc] initWithFrame:CGRectZero];
@@ -1601,6 +1533,9 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
 - (void)raise:(HSMApp *)item {
     UIView *root = self.window.rootViewController.view;
     self.active = item;
+    HSMAnimate(^{
+        for (HSMApp *other in self.apps) other.bar.alpha = other == item ? 1.0 : 0.55;
+    }, nil);
     if (HSMPref(@"mode", 0) > 1) {
         for (HSMApp *other in self.apps) if (other != item) [self minimize:other];
     }
@@ -1787,7 +1722,22 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         view.center = CGPointMake(now.width / 2.0, now.height / 2.0);
         view.transform = CGAffineTransformMakeScale(now.width / old.width, now.height / old.height);
     }
-    if (finished) [item applySize];
+    if (finished) [self settle:item];
+}
+
+- (void)settle:(HSMApp *)item {
+    UIVisualEffectView *veil = [[UIVisualEffectView alloc] initWithEffect:nil];
+    veil.frame = item.content.frame;
+    veil.userInteractionEnabled = NO;
+    [item.card insertSubview:veil aboveSubview:item.content];
+    [UIView animateWithDuration:0.12 animations:^{
+        veil.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+    } completion:^(BOOL finished) {
+        if (!item.closed) [item applySize];
+        [UIView animateWithDuration:0.25 delay:0.18 options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{ veil.effect = nil; }
+                         completion:^(BOOL done) { [veil removeFromSuperview]; }];
+    }];
 }
 
 // Moves a window smoothly, then lets the app lay out at its new size
@@ -1803,7 +1753,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
             view.transform = CGAffineTransformMakeScale(now.width / old.width, now.height / old.height);
         }
     }, ^(BOOL finished) {
-        if (!item.closed) [item applySize];
+        if (!item.closed) [self settle:item];
     });
 }
 
@@ -1872,6 +1822,7 @@ static void HSMAnimate(void (^changes)(void), void (^done)(BOOL finished)) {
         [self updateActivities];
         return;
     }
+    CFPreferencesAppSynchronize(HSMDomain);
     [self openQueued];
     NSString *front = [[[UIApplication sharedApplication] _accessibilityFrontMostApplication] bundleIdentifier];
     NSInteger turn = [[UIApplication sharedApplication] activeInterfaceOrientation];
